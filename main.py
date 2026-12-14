@@ -1,11 +1,83 @@
 import os
 
 
-def cover_size(n, adj):
-    # Exact minimum vertex cover = n - maximum independent set.
-    # Branch on a vertex of most neighbours: it joins the independent
-    # set (its neighbours leave) or it leaves alone. Vertices with at
-    # most one neighbour left are always taken into the set.
+PERMS = (
+    (17, 3, 29, 8, 36, 12, 24, 1, 33, 20, 6, 39, 14, 27, 10, 31, 5, 22,
+     38, 15, 2, 26, 19, 34, 9, 23, 0, 30, 13, 37, 7, 21, 35, 11, 28, 4,
+     32, 16, 25, 18),
+    (9, 31, 14, 38, 2, 25, 18, 35, 7, 22, 30, 4, 27, 12, 39, 16, 1, 33,
+     20, 28, 6, 24, 37, 10, 15, 3, 29, 21, 36, 8, 26, 13, 34, 0, 19, 32,
+     5, 23, 11, 17),
+    (28, 11, 36, 5, 19, 32, 0, 23, 15, 38, 8, 26, 13, 34, 2, 21, 30, 7,
+     17, 39, 12, 25, 4, 31, 18, 35, 9, 22, 1, 27, 14, 37, 6, 20, 33, 10,
+     24, 16, 29, 3),
+)
+
+
+def greedy_independent(n, adj):
+    # Lower bound on the independent set: greedy passes in a few
+    # fixed orders, cheapest first (fewest neighbours).
+    best = 0
+    orders = [sorted(range(n), key=lambda v: adj[v].bit_count())]
+    for perm in PERMS:
+        orders.append([v for v in perm if v < n])
+    for order in orders:
+        blocked = 0
+        cnt = 0
+        for v in order:
+            if not (blocked >> v) & 1:
+                cnt += 1
+                blocked |= (1 << v) | adj[v]
+        if cnt > best:
+            best = cnt
+    return best
+
+
+def clique_cover_search(n, adj):
+    # Maximum independent set as a maximum clique of the complement
+    # graph, Tomita-style: greedy colouring of the candidates bounds
+    # how many more vertices any clique below can still add.
+    full = (1 << n) - 1
+    cadj = [full & ~adj[v] & ~(1 << v) for v in range(n)]
+    best = greedy_independent(n, adj)
+
+    def expand(cand, depth):
+        nonlocal best
+        order = []
+        colors = []
+        rest = cand
+        color = 0
+        while rest:
+            color += 1
+            avail = rest
+            while avail:
+                low = avail & -avail
+                v = low.bit_length() - 1
+                order.append(v)
+                colors.append(color)
+                rest &= ~low
+                avail &= ~low & ~cadj[v]
+        for i in range(len(order) - 1, -1, -1):
+            if depth + colors[i] <= best:
+                return
+            v = order[i]
+            new = cand & cadj[v]
+            if new:
+                expand(new, depth + 1)
+            elif depth + 1 > best:
+                best = depth + 1
+            cand &= ~(1 << v)
+
+    expand(full, 0)
+    return n - best
+
+
+def branch_cover(n, adj, alive):
+    # Exact minimum vertex cover of the induced subgraph on alive,
+    # as |alive| - maximum independent set. Branch on a vertex of
+    # most neighbours: it joins the independent set (its neighbours
+    # leave) or it leaves alone. Vertices with at most one neighbour
+    # left are always taken into the set.
     best = [0]
 
     def search(alive, taken):
@@ -37,8 +109,101 @@ def cover_size(n, adj):
         if taken > best[0]:
             best[0] = taken
 
-    search((1 << n) - 1, 0)
-    return n - best[0]
+    search(alive, 0)
+    return alive.bit_count() - best[0]
+
+
+def sparse_cover(n, adj):
+    # Sparse graphs split into components; a bipartite component is
+    # settled by Koenig's theorem (cover = maximum matching), the
+    # rest by the branch search above.
+    total = 0
+    alive = (1 << n) - 1
+    while alive:
+        low = alive & -alive
+        comp = low
+        frontier = low
+        while frontier:
+            nb = 0
+            f = frontier
+            while f:
+                bit = f & -f
+                nb |= adj[bit.bit_length() - 1]
+                f ^= bit
+            frontier = nb & alive & ~comp
+            comp |= frontier
+        alive &= ~comp
+        if comp == low:
+            continue
+        color = {}
+        start = low.bit_length() - 1
+        color[start] = 0
+        frontier = low
+        seen = low
+        parity = 0
+        bipartite = True
+        while frontier and bipartite:
+            nxt = 0
+            f = frontier
+            while f:
+                bit = f & -f
+                nb = adj[bit.bit_length() - 1] & comp
+                if nb & frontier:
+                    bipartite = False
+                    break
+                nxt |= nb
+                f ^= bit
+            if not bipartite:
+                break
+            nxt &= ~seen
+            g = nxt
+            while g:
+                bit = g & -g
+                v = bit.bit_length() - 1
+                if adj[v] & nxt:
+                    bipartite = False
+                    break
+                color[v] = parity ^ 1
+                g ^= bit
+            parity ^= 1
+            frontier = nxt
+            seen |= nxt
+        if not bipartite:
+            total += branch_cover(n, adj, comp)
+            continue
+        match_r = {}
+
+        def augment(u, visited):
+            nb = adj[u] & comp
+            while nb:
+                bit = nb & -nb
+                w = bit.bit_length() - 1
+                nb ^= bit
+                if w in visited:
+                    continue
+                visited.add(w)
+                if w not in match_r or augment(match_r[w], visited):
+                    match_r[w] = u
+                    return True
+            return False
+
+        rest = comp
+        while rest:
+            bit = rest & -rest
+            v = bit.bit_length() - 1
+            rest ^= bit
+            if color[v] == 0 and augment(v, set()):
+                total += 1
+    return total
+
+
+def cover_size(n, adj):
+    if n <= 24:
+        return branch_cover(n, adj, (1 << n) - 1)
+    avg_deg = sum(a.bit_count() for a in adj) / n
+    if avg_deg < 4.0:
+        return sparse_cover(n, adj)
+    return clique_cover_search(n, adj)
 
 
 def main():
