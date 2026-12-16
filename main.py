@@ -1,26 +1,17 @@
 import os
 
 
-PERMS = (
-    (17, 3, 29, 8, 36, 12, 24, 1, 33, 20, 6, 39, 14, 27, 10, 31, 5, 22,
-     38, 15, 2, 26, 19, 34, 9, 23, 0, 30, 13, 37, 7, 21, 35, 11, 28, 4,
-     32, 16, 25, 18),
-    (9, 31, 14, 38, 2, 25, 18, 35, 7, 22, 30, 4, 27, 12, 39, 16, 1, 33,
-     20, 28, 6, 24, 37, 10, 15, 3, 29, 21, 36, 8, 26, 13, 34, 0, 19, 32,
-     5, 23, 11, 17),
-    (28, 11, 36, 5, 19, 32, 0, 23, 15, 38, 8, 26, 13, 34, 2, 21, 30, 7,
-     17, 39, 12, 25, 4, 31, 18, 35, 9, 22, 1, 27, 14, 37, 6, 20, 33, 10,
-     24, 16, 29, 3),
-)
+PERM = (17, 3, 29, 8, 36, 12, 24, 1, 33, 20, 6, 39, 14, 27, 10, 31, 5, 22,
+        38, 15, 2, 26, 19, 34, 9, 23, 0, 30, 13, 37, 7, 21, 35, 11, 28, 4,
+        32, 16, 25, 18)
 
 
 def greedy_independent(n, adj):
     # Lower bound on the independent set: greedy passes in a few
     # fixed orders, cheapest first (fewest neighbours).
     best = 0
-    orders = [sorted(range(n), key=lambda v: adj[v].bit_count())]
-    for perm in PERMS:
-        orders.append([v for v in perm if v < n])
+    orders = [sorted(range(n), key=lambda v: adj[v].bit_count()),
+              [v for v in PERM if v < n]]
     for order in orders:
         blocked = 0
         cnt = 0
@@ -197,12 +188,38 @@ def sparse_cover(n, adj):
     return total
 
 
+def degree_order(n, adj, degs):
+    # Relabel vertices by degree, cheapest first. The clique search
+    # colours candidates in label order, so low-degree vertices get
+    # coloured first and the bound prunes far earlier on graphs whose
+    # degrees are uneven; on regular graphs it changes nothing.
+    order = sorted(range(n), key=degs.__getitem__)
+    pos = [0] * n
+    for i, v in enumerate(order):
+        pos[v] = i
+    adj2 = [0] * n
+    for i, v in enumerate(order):
+        rest = adj[v]
+        mapped = 0
+        while rest:
+            low = rest & -rest
+            mapped |= 1 << pos[low.bit_length() - 1]
+            rest ^= low
+        adj2[i] = mapped
+    return adj2
+
+
 def cover_size(n, adj):
     if n <= 24:
         return branch_cover(n, adj, (1 << n) - 1)
-    avg_deg = sum(a.bit_count() for a in adj) / n
-    if avg_deg < 4.0:
+    degs = [a.bit_count() for a in adj]
+    total = sum(degs)
+    if total < 4 * n:
         return sparse_cover(n, adj)
+    if total < 10 * n:
+        spread = sum(d * d for d in degs) * n - total * total
+        if spread > 0.25 * n * n:
+            adj = degree_order(n, adj, degs)
     return clique_cover_search(n, adj)
 
 
